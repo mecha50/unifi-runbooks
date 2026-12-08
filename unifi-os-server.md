@@ -1,6 +1,6 @@
 # UniFi OS Server 6.0.24 on Ubuntu 24.04
 
-Written 8 Dec 2026.
+Written 8 Dec 2026. Upgrade, certificate and host-update sections extended the same day.
 
 Replace these placeholders: `<ADMIN_USER>`, `<SSH_PORT>`, `<FQDN>`, `<SERVER_IP>`, `<INSTALLER_URL>`, `<TIMEZONE>` (e.g. `Asia/Singapore`).
 
@@ -159,12 +159,18 @@ Close port 80 if it was open only for certbot.
 2. Download a backup from the web UI and keep a copy off the server.
 3. Take a snapshot of the server disk or VM (AWS EBS snapshot or AMI, Azure disk snapshot,
    Google Cloud disk snapshot, or your hypervisor's snapshot).
-4. Check space and memory, and record the current version:
+4. Check space, memory and the Podman versions, and record the current version and certificate:
 
 ```bash
 df -h / && free -h
+podman --version && slirp4netns --version    # compare with section 1
 uosserver version
+echo | openssl s_client -connect <FQDN>:11443 -servername <FQDN> 2>/dev/null \
+  | openssl x509 -noout -subject -enddate     # baseline to compare after the upgrade
 ```
+
+A major version jump (for example 5.x to 6.0) makes the snapshot in step 3 mandatory,
+because you can't go back any other way.
 
 Avoid upgrading in the days before a live event.
 
@@ -172,23 +178,36 @@ Avoid upgrading in the days before a live event.
 **Settings > Control Plane > Updates**, then apply the UniFi OS Server and
 Network updates.
 
-If it fails, collect the log, then use option B:
+If it fails ("UniFi OS Server Update Failed"), collect the log and rule out disk and memory,
+then use option B:
 
 ```bash
 journalctl -u uosserver-updater -n 80 --no-pager
+df -h / && free -h
 ```
+
+The updater log can show only its own startup lines and no failed attempt, with plenty of
+disk and RAM free. That is not a reason to keep retrying the UI. Go to option B.
 
 ### Option B: run the newer installer over the existing install
 This worked for 5.1.15 -> 5.1.42.
 
+Run it in `screen` so a dropped SSH session doesn't interrupt it (`screen -S uos`,
+reattach with `screen -r uos`). Expect 5 to 10 minutes.
+
 ```bash
 cd /tmp
 wget -O uos-installer "<INSTALLER_URL>"   # copied from the download page
+ls -lh uos-installer                      # roughly 100 MB or more; a few KB means the download failed
 chmod +x uos-installer
 sudo ./uos-installer                      # check the version shown, then y
 ```
 
-**Do not run `uosserver-purge`.** It wipes the install.
+The installer replaces the container (its creation time changes) and keeps your
+certificate and configuration.
+
+**Do not run `uosserver-purge`.** It wipes the install. If the installer errors out, keep the
+last 30 lines of its output and restore the snapshot rather than purging.
 
 ### After the upgrade
 ```bash
@@ -198,19 +217,64 @@ uosserver status
 sudo ss -tlnp | grep 11443
 ```
 
-- Repeat the certificate check in section 5.
+- `uosserver status` shows the container as `(healthy)`.
+- Repeat the certificate check in section 5 and compare it with the baseline from before the upgrade.
+- In **Settings > Control Plane > Updates**, UniFi OS Server shows the new version as Up to Date.
 - Confirm devices show as online and the Network app opens.
 - Delete `/tmp/uos-installer`.
+
+Known harmless log line: with a certificate issued for `<FQDN>`, `uosserver status` repeats
+`Supervisor error connecting ... certificate not valid for name "127.0.0.1"` about once a
+minute. It is a name check against the loopback address, so it cannot match a domain certificate.
+It was present on 5.1.15 and 5.1.42 with the container healthy and the Network app READY. It is
+not an outage. If the web UI or updater stops working, send the output of
+`journalctl -u uosserver -n 60 --no-pager` to support rather than assuming it is the cause.
 
 ### Rollback
 Restore the server from the snapshot taken before the upgrade. Don't install an older version over a newer one.
 
 ### Ubuntu host updates
+See what is waiting before you touch the server:
+
+```bash
+sudo apt-get update
+apt list --upgradable 2>/dev/null
+```
+
+UniFi OS Server runs in Podman, so the packages that matter are `podman`, `slirp4netns`,
+`passt`, `crun` and `netavark`, plus the kernel.
+
+- **None of those are listed:** the upgrade is low risk. Stopping UniFi first is not needed.
+- **Any of those are listed:** take a snapshot, then stop the services before upgrading.
+
 ```bash
 sudo systemctl stop uosserver uosserver-updater
-sudo apt-get update && sudo apt-get upgrade
-sudo reboot
+uosserver status | head -8          # confirm the container is no longer running
+sudo apt-get upgrade -y
+sudo apt-get autoremove -y
+[ -f /var/run/reboot-required ] && cat /var/run/reboot-required.pkgs
+sudo reboot                          # only if a reboot is required
 ```
+
+Both services are enabled, so they start by themselves after a reboot. If you did not reboot,
+start them with `sudo systemctl start uosserver uosserver-updater`. Then repeat the checks in
+"After the upgrade". Plan for 5 to 10 minutes of downtime; adopted devices keep running on their
+last configuration and reconnect.
+
+**A package is "kept back".** `apt-get upgrade` never installs new dependencies or removes
+packages, so it holds back upgrades that need them. Preview the change; it makes none:
+
+```bash
+apt-get -s install --only-upgrade <PACKAGE> | grep -E "^(Inst|Remv)|upgraded,"
+```
+
+If it shows only that package and a few new libraries, with no `Remv` lines and nothing from the
+Podman list above, install it with `sudo apt-get install --only-upgrade <PACKAGE> -y`. `fwupd`
+(firmware updates) is the usual case on a cloud VM. It has no firmware to update there, so
+skipping it costs nothing.
+
+This is package updates within Ubuntu 24.04. Don't move to a newer Ubuntu release on this server
+without testing it first.
 
 ## 7. Troubleshooting
 
