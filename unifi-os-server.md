@@ -190,7 +190,8 @@ The updater log can show only its own startup lines and no failed attempt, with 
 disk and RAM free. That is not a reason to keep retrying the UI. Go to option B.
 
 ### Option B: run the newer installer over the existing install
-This worked for 5.1.15 -> 5.1.42.
+This worked for 5.1.15 -> 5.1.42 and 5.1.42 -> 6.0.24. After the second one the container was
+`(healthy)` within 18 minutes and `uosserver version` reported 6.0.24.
 
 Run it in `screen` so a dropped SSH session doesn't interrupt it (`screen -S uos`,
 reattach with `screen -r uos`). Expect 5 to 10 minutes.
@@ -219,6 +220,9 @@ sudo ss -tlnp | grep 11443
 
 - `uosserver status` shows the container as `(healthy)`.
 - Repeat the certificate check in section 5 and compare it with the baseline from before the upgrade.
+- If certbot manages the certificate, `certbot renew --dry-run` proves issuance works but skips
+  deploy hooks, so it does not prove a renewed certificate reaches UniFi OS Server. Compare the
+  expiry served on 11443 with `certbot certificates`; they should match.
 - In **Settings > Control Plane > Updates**, UniFi OS Server shows the new version as Up to Date.
 - Confirm devices show as online and the Network app opens.
 - Delete `/tmp/uos-installer`.
